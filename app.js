@@ -404,6 +404,7 @@
           ${o.on ? `<div>名單外 <b>${o.heads}</b> 人${o.text ? '（' + esc(o.text) + '）' : ''}</div>
           <div>現場預計 <b>${c.expect}</b> 人${c.hostSeat ? (s.cover ? '＋場主' : '＋你') : ''}</div>` : ''}
         </div>
+        ${c.cash ? `<div class="hc-cash">💵 現場付現金 <b>${c.cash}</b> 人・預計收 <b>${money(c.cashDue)}</b></div>` : ''}
         ${c.hostSeat ? '<div class="muted">系統名額已扣掉' + (s.cover ? '代班場主' : '你') + '的 1 個位子</div>' : ''}
         ${c.form ? `<div class="hc-form ${c.form.short ? 'short' : ''}">成團檢查 ${esc(c.form.at)}：${c.form.need} 位球友成團${c.form.withHost ? '（加' + (s.cover ? '場主' : '你') + '共 ' + c.form.withHost + ' 人）' : ''}${c.lowCap ? '（名額已調低，門檻跟著調整）' : ''}・${c.form.short ? '目前還差 ' + c.form.short + ' 人' : '人數已夠'}${c.outside && c.outside.heads ? '（含名單外 ' + c.outside.heads + ' 人）' : ''}${c.form.keepAll && c.expect < c.form.keepAll ? '（' + c.form.keepAll + ' 位球友才會保留全部面數，不夠會併面）' : ''}</div>` : ''}
         <div class="hc-btns">${future ? `<button class="btn" data-go="checkin" data-shift="${esc(s.shiftId)}">看報名名單</button>` : ''}${o.on ? '<button class="btn ghost" data-outside="1">＋名單外報名</button>' : ''}</div>
@@ -668,10 +669,12 @@
       p.dupr ? `<span class="tag">DUPR ${esc(p.dupr)}</span>` : '',
       p.payer ? `<span class="tag green">付款人 ${esc(p.payer)}</span>` : '', // v2.5
       p.rackets ? `<span class="tag orange">🏓 ${p.rackets}</span>` : '', // v2.7：租球拍支數
+      p.cash && p.unpaid > 0 ? '<span class="tag orange">現場付現金</span>' : '', // v3.26
     ].join('');
     let pay = '';
     if (p.hasAr) {
-      if (p.unpaid > 0) pay = `<span class="due">未收 ${money(p.unpaid)}</span>${p.deadline ? `<span class="muted">（期限 ${esc(p.deadline)}）</span>` : ''}`;
+      if (p.unpaid > 0 && p.cash) pay = `<span class="due cash">現場付 ${money(p.unpaid)}</span>`; // v3.26
+      else if (p.unpaid > 0) pay = `<span class="due">未收 ${money(p.unpaid)}</span>${p.deadline ? `<span class="muted">（期限 ${esc(p.deadline)}）</span>` : ''}`;
       else if (p.pending > 0) pay = '<span class="paid">已付・待對帳</span>';
       else pay = '<span class="paid">已收清</span>';
     }
@@ -1092,12 +1095,12 @@
     modal.innerHTML = `
       <div class="sheet">
         <h2>收款：${esc(p.name)}</h2>
-        <p class="muted">應收 ${money(p.due)}　已收 ${money(p.paid)}　未收 <b>${money(p.unpaid)}</b>${p.payer ? '　付款人 ' + esc(p.payer) : ''}</p>
+        <p class="muted">應收 ${money(p.due)}　已收 ${money(p.paid)}　未收 <b>${money(p.unpaid)}</b>${p.payer ? '　付款人 ' + esc(p.payer) : ''}${p.cash ? '・學員選現場付現金' : ''}</p>
         ${mateHtml}
         <label>金額<input id="cAmount" type="number" inputmode="numeric" min="1" value="${p.unpaid}"></label>
         <p class="muted" id="cMateHint" hidden>一起收時每人收未收全額，合計 <b id="cMateSum"></b></p>
         <label>付款方式
-          <select id="cMethod">${methods.map((m) => `<option>${esc(m)}</option>`).join('')}</select>
+          <select id="cMethod">${methods.map((m) => `<option${p.cash && m === '現金' ? ' selected' : ''}>${esc(m)}</option>`).join('')}</select>
         </label>
         <label id="cLast5Wrap" hidden>帳號末五碼<input id="cLast5" inputmode="numeric" maxlength="5"></label>
         <label>備註<input id="cNote" maxlength="200"></label>
@@ -1310,15 +1313,20 @@
   function unpaidCard(r, can) {
     const list = (r.people || []).filter((p) => p.status === '已報名' && p.hasAr && p.unpaid > 0);
     if (!list.length) return '';
+    // v3.26：學員選現場付現金的排前面、分一組
+    const row = (p) => `
+          <div class="row" style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin:6px 0">
+            <span>${esc(p.name)}${p.payer ? '<span class="muted">（付款人 ' + esc(p.payer) + '）</span>' : ''}　<span class="due">${p.cash ? '現場付' : '未收'} ${money(p.unpaid)}</span>${p.attend === '出席' ? '' : ' <span class="muted">未簽到</span>'}</span>
+            ${can ? `<button class="btn sm amber" type="button" data-rep="collect" data-id="${esc(p.regId)}">收款</button>` : ''}
+          </div>`;
+    const cash = list.filter((p) => p.cash);
+    const other = list.filter((p) => !p.cash);
+    const group = (title, arr) => arr.length ? `<div class="muted" style="margin-top:8px;font-weight:700">${title}（${arr.length} 人）</div>` + arr.map(row).join('') : '';
     return `
       <div class="card">
         <h2>還沒收款 <span class="muted">${list.length} 人・${money(list.reduce((t, p) => t + p.unpaid, 0))}</span></h2>
-        <p class="muted">系統報名、還沒付款的人。現場有收錢就按「收款」逐人記錄，應交金額才會算進去。</p>
-        ${list.map((p) => `
-          <div class="row" style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin:6px 0">
-            <span>${esc(p.name)}　<span class="due">未收 ${money(p.unpaid)}</span>${p.attend === '出席' ? '' : ' <span class="muted">未簽到</span>'}</span>
-            ${can ? `<button class="btn sm amber" type="button" data-rep="collect" data-id="${esc(p.regId)}">收款</button>` : ''}
-          </div>`).join('')}
+        <p class="muted">現場有收錢就按「收款」登錄金額，應交金額才會算進去；沒來或沒收到可以不收，營運會在待處理看到。</p>
+        ${cash.length && other.length ? group('現場付現金', cash) + group('線上轉帳還沒付', other) : list.map(row).join('')}
       </div>`;
   }
 
