@@ -478,7 +478,7 @@
     return `<div class="seatbar">
         <div>這場你佔 1 個學員名額（免費下場打球）。不打的話可以讓給學員。</div>
         <button class="btn ghost sm" data-release="1">讓出我的名額</button>
-        <div class="muted">${esc(seat.until)} 前可讓出（開打前 24 小時）</div>
+        <div class="muted">${esc(seat.until)} 前可讓出${seat.hours != null ? `（開打前 ${esc(seat.hours)} 小時）` : ''}</div>
       </div>`;
   }
 
