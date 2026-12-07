@@ -630,7 +630,7 @@
     const r = state.roster;
     const can = r.session.editable;
     const walkins = r.people.filter((p) => p.status === '現場待確認');
-    const groups = r.courts.map((c) => ({ id: c.id, name: c.name, people: r.people.filter((p) => p.status === '已報名' && p.court === c.id) }));
+    const groups = r.courts.map((c) => ({ id: c.id, name: c.name, comp: c.comp || 0, people: r.people.filter((p) => p.status === '已報名' && p.court === c.id) }));
     const none = r.people.filter((p) => p.status === '已報名' && !r.courts.some((c) => c.id === p.court));
     if (none.length) groups.push({ id: '', name: '未分面', people: none });
 
@@ -640,7 +640,7 @@
     }
     groups.forEach((g) => {
       const here = g.people.filter((p) => p.attend === '出席' && !p.left).length;
-      html += `<div class="group-title">${esc(g.name)}<span class="muted">　在場 ${here}／${g.people.length}</span></div>`;
+      html += `<div class="group-title">${esc(g.name)}<span class="muted">　在場 ${here}／${g.people.length}${g.comp ? '　＋同行 ' + g.comp + ' 人（後台登記，沒有個別名單）' : ''}</span></div>`;
       html += g.people.length ? g.people.map((p) => personRow(p, can)).join('') : '<div class="card muted">沒有人</div>';
     });
     if (r.waitlist.length) {
