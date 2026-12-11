@@ -398,10 +398,10 @@
         ${c.cap ? `<div class="hc-bar"><i style="width:${pct}%"></i></div>` : ''}
         ${c.adjusted ? `<div class="hc-adj">系統名額已調整為 ${c.adjusted.to} 人（球面原本 ${c.adjusted.from} 人，其餘留給名單外報名）</div>` : ''}
         <div class="hc-grid">
-          ${c.courts.map((x) => `<div>${esc(x.name)}　<b>${x.n}</b> 人</div>`).join('')}
+          ${c.courts.map((x) => `<div>${esc(x.name)}　<b>${x.n}</b> 人${x.out ? `<br><span class="hc-out">＋名單外 <b>${x.out}</b> 人</span>` : ''}</div>`).join('')}
           <div>已付款 <b>${c.paid}</b>・待付 <b>${c.unpaid}</b></div>
           <div>租拍 <b>${c.rackets}</b> 支・候補 <b>${c.wait}</b></div>
-          ${o.on ? `<div>名單外 <b>${o.heads}</b> 人${o.text ? '（' + esc(o.text) + '）' : ''}</div>
+          ${o.on ? `<div>名單外 <b>${o.heads}</b> 人${o.text ? '（' + esc(o.text) + '）' : ''}${o.noCourt ? `<br><span class="hc-out">其中 <b>${o.noCourt}</b> 人還沒分面</span>` : ''}</div>
           <div>現場預計 <b>${c.expect}</b> 人${c.hostSeat ? (s.cover ? '＋場主' : '＋你') : ''}</div>` : ''}
         </div>
         ${c.cash ? `<div class="hc-cash">💵 現場付現金 <b>${c.cash}</b> 人・預計收 <b>${money(c.cashDue)}</b></div>` : ''}
@@ -432,8 +432,8 @@
         <p class="muted">${esc(s.date.slice(5).replace('-', '/'))} ${esc(s.start)}　${esc(s.venue)}・每人 ${money(unit)}<br>不是從我們系統報名的人（匹客城、IG 等）記在這裡。和收班回報是同一份，這裡填過，回報時不用再填。</p>
         ${o.list.length ? '<h3>已登記</h3>' + o.list.map((x) => `
           <div class="row" style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin:6px 0">
-            <span>${esc(x.source || '名單外')} ${x.n} 人<br><span class="muted">應收 ${money(x.due)}・${x.paid ? '實收 ' + money(x.paid) : '實收還沒填'}</span></span>
-            ${!x.status || x.status === '待確認' ? `<button class="btn sm ghost" type="button" data-odel="${esc(x.id)}">刪除</button>` : ''}
+            <span>${esc(x.comp ? '同行' + (x.name ? '・' + x.name : '') : x.source || '名單外')} ${x.n} 人${x.where && x.where.length ? '<br><span class="muted">' + x.where.map((w) => esc(w.name) + ' ' + w.n + ' 人').join('、') + '</span>' : ''}<br><span class="muted">應收 ${money(x.due)}・${x.paid ? '實收 ' + money(x.paid) : '實收還沒填'}${x.comp ? '・營運登記' : ''}</span></span>
+            ${!x.comp && (!x.status || x.status === '待確認') ? `<button class="btn sm ghost" type="button" data-odel="${esc(x.id)}">刪除</button>` : ''}
           </div>`).join('') : ''}
         <h3>新增一筆</h3>
         <label>來源<select id="oSource">${o.sources.map((x) => `<option>${esc(x)}</option>`).join('')}</select></label>
@@ -1336,13 +1336,13 @@
     if (!o || !o.on) return '';
     const rk = r.session.racket;
     const rows = o.list.map((x) => {
-      const what = x.kind === 'racket' ? `臨時租拍 ${x.n} 支` : `${esc(x.source || '名單外')} ${x.n} 人`;
+      const what = x.kind === 'racket' ? `臨時租拍 ${x.n} 支` : `${esc(x.comp ? '同行' + (x.name ? '・' + x.name : '') : x.source || '名單外')} ${x.n} 人`;
       const gap = x.due - x.paid;
       return `
         <div class="row" style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin:6px 0">
           <span>${what}<br><span class="muted">應收 ${money(x.due)}・實收 ${money(x.paid)}${x.method ? '（' + esc(x.method) + '）' : ''}${gap > 0 ? '・<span class="warn-text">差 ' + money(gap) + '</span>' : ''}${x.note ? '・' + esc(x.note) : ''}</span></span>
           <span style="display:flex;gap:6px;flex:0 0 auto">${can && !x.paid ? `<button class="btn sm" type="button" data-rep="outPay" data-id="${esc(x.id)}">補實收</button>` : ''}
-          ${can && x.mine && (!x.status || x.status === '待確認') ? `<button class="btn sm ghost" type="button" data-rep="outDel" data-id="${esc(x.id)}">刪除</button>` : ''}</span>
+          ${can && x.mine && !x.comp && (!x.status || x.status === '待確認') ? `<button class="btn sm ghost" type="button" data-rep="outDel" data-id="${esc(x.id)}">刪除</button>` : ''}</span>
         </div>`;
     }).join('');
     return `

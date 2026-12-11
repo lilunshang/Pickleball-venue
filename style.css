@@ -292,6 +292,7 @@ body.stale #app .btn, body.stale #app [data-act] { opacity: .55; pointer-events:
 .hc-bar i { display: block; height: 100%; background: var(--green-dark, #1E5B3E); border-radius: 4px; }
 .hc-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
 .hc-grid > div { background: #F4F6F4; border-radius: 8px; padding: 7px 9px; font-size: 13px; }
+.hc-out { color: #8A4500; font-size: 12.5px; } /* v3.36 名單外分到這一面 */
 .due.cash { color: #9a540e; } /* v3.26 現場付現金 */
 .hc-cash { font-size: 13px; background: var(--orange-soft); color: #6e3d0a; border-radius: 8px; padding: 6px 10px; margin: 6px 0; }
 .hc-form { font-size: 13px; color: var(--green-dark, #1E5B3E); }
