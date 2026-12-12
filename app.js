@@ -411,6 +411,58 @@
       </div>`;
   }
 
+  /** v3.37：名單外報名的「球面」選單（多面的球敘才有；可以先不選，之後按「分面」） */
+  function courtSelect(courts) {
+    if (!courts || courts.length < 2) return '';
+    return `<label>球面（這些人在哪一面）<select id="oCourt"><option value="">還沒決定（之後再分）</option>${courts.map((c) => `<option value="${esc(c.id)}">${esc(c.name)}（目前 ${c.n + c.out} 人）</option>`).join('')}</select></label>
+        <p class="muted">一筆只能選一面；同一批人要分在兩面，請分兩筆登記，或儲存後按「分面」。</p>`;
+  }
+  function courtAlloc(n) {
+    const el = document.getElementById('oCourt');
+    const o = {};
+    if (el && el.value) o[el.value] = Math.max(0, Math.floor(Number(n) || 0));
+    return el && el.value ? o : undefined;
+  }
+  function whereText(x, courts) {
+    if (!courts || courts.length < 2 || x.kind === 'racket') return '';
+    const parts = courts.filter((c) => x.alloc && x.alloc[c.id] > 0).map((c) => esc(c.name) + ' ' + x.alloc[c.id] + ' 人');
+    const used = courts.reduce((t, c) => t + ((x.alloc && x.alloc[c.id]) || 0), 0);
+    if (x.n - used > 0) parts.push('未分面 ' + (x.n - used) + ' 人');
+    return parts.join('、');
+  }
+  /** v3.37：分面 — 已登記的名單外報名，每一面填幾個人（合計不超過這筆的人數；沒分到的算還沒分面） */
+  function openOutsideCourt(x, courts, send) {
+    modal.innerHTML = `
+      <div class="sheet">
+        <h2>分面</h2>
+        <p class="muted">${esc(x.source || '名單外')} ${x.n} 人：每一面填幾個人。加起來不能超過 ${x.n} 人，沒填到的算「還沒分面」。</p>
+        ${courts.map((c) => `<label>${esc(c.name)}（目前 ${c.n + c.out} 人）<input class="ocN" data-court="${esc(c.id)}" type="number" inputmode="numeric" min="0" max="${x.n}" value="${(x.alloc && x.alloc[c.id]) || 0}"></label>`).join('')}
+        <p id="ocSum" class="muted"></p>
+        <div class="actions">
+          <button class="btn ghost" id="ocCancel">取消</button>
+          <button class="btn" id="ocOk">儲存</button>
+        </div>
+      </div>`;
+    modal.hidden = false;
+    const ins = Array.from(modal.querySelectorAll('.ocN'));
+    const sum = () => ins.reduce((t, i) => t + Math.max(0, Math.floor(Number(i.value) || 0)), 0);
+    const sync = () => {
+      const t = sum();
+      const el = document.getElementById('ocSum');
+      el.textContent = t > x.n ? '已經填了 ' + t + ' 人，超過這筆的 ' + x.n + ' 人' : t < x.n ? '還有 ' + (x.n - t) + ' 人沒分面' : x.n + ' 人都分好了';
+      el.className = t > x.n ? 'warn-text' : 'muted';
+    };
+    ins.forEach((i) => i.addEventListener('input', sync));
+    sync();
+    document.getElementById('ocCancel').addEventListener('click', closeModal);
+    document.getElementById('ocOk').addEventListener('click', () => {
+      if (sum() > x.n) { toast('分到各面的人數超過這筆的 ' + x.n + ' 人', 'error'); return; }
+      const alloc = {};
+      ins.forEach((i) => { alloc[i.dataset.court] = Math.max(0, Math.floor(Number(i.value) || 0)); });
+      send({ id: x.id, alloc: alloc });
+    });
+  }
+
   /** v3.12：排班頁的名單外報名（提前登記；與收班回報同一份紀錄） */
   function openOutsideShift(s) {
     const c = s.count;
@@ -433,11 +485,13 @@
         ${o.list.length ? '<h3>已登記</h3>' + o.list.map((x) => `
           <div class="row" style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin:6px 0">
             <span>${esc(x.comp ? '同行' + (x.name ? '・' + x.name : '') : x.source || '名單外')} ${x.n} 人${x.where && x.where.length ? '<br><span class="muted">' + x.where.map((w) => esc(w.name) + ' ' + w.n + ' 人').join('、') + '</span>' : ''}<br><span class="muted">應收 ${money(x.due)}・${x.paid ? '實收 ' + money(x.paid) : '實收還沒填'}${x.comp ? '・營運登記' : ''}</span></span>
-            ${!x.comp && (!x.status || x.status === '待確認') ? `<button class="btn sm ghost" type="button" data-odel="${esc(x.id)}">刪除</button>` : ''}
+            <span style="display:flex;gap:6px;flex:0 0 auto">${!x.comp && o.courts && o.courts.length ? `<button class="btn sm" type="button" data-ocourt="${esc(x.id)}">分面</button>` : ''}
+            ${!x.comp && (!x.status || x.status === '待確認') ? `<button class="btn sm ghost" type="button" data-odel="${esc(x.id)}">刪除</button>` : ''}</span>
           </div>`).join('') : ''}
         <h3>新增一筆</h3>
         <label>來源<select id="oSource">${o.sources.map((x) => `<option>${esc(x)}</option>`).join('')}</select></label>
         <label>人數<input id="oN" type="number" inputmode="numeric" min="1" max="40" value="1"></label>
+        ${courtSelect(o.courts)}
         <p>應收 <b id="oDue">${money(unit)}</b>（自動算）</p>
         ${s.cover ? '<p class="muted">你這天請假：先登記人數就好，實收由代班場主當天在收班回報補。</p>' : ''}
         <label${s.cover ? ' style="display:none"' : ''}>實收金額（還沒收可以先空著，當天在收班回報補）<input id="oGot" type="number" inputmode="numeric" min="0" placeholder="NT$"></label>
@@ -464,6 +518,11 @@
     document.getElementById('oCancel').addEventListener('click', closeModal);
     document.getElementById('oOk').addEventListener('click', () => send('outsideAdd', {
       kind: 'signup', source: src.value, n: Number(nEl.value), received: gotEl.value, method: method.value, note: document.getElementById('oNote').value,
+      alloc: courtAlloc(nEl.value),
+    }));
+    modal.querySelectorAll('[data-ocourt]').forEach((b) => b.addEventListener('click', () => {
+      const x = o.list.find((y) => y.id === b.dataset.ocourt);
+      if (x) openOutsideCourt(x, o.courts, (data) => send('outsideCourt', data));
     }));
     modal.querySelectorAll('[data-odel]').forEach((b) => b.addEventListener('click', () => {
       if (confirm('刪除這筆名單外紀錄？')) send('outsideDelete', { id: b.dataset.odel });
@@ -1340,8 +1399,9 @@
       const gap = x.due - x.paid;
       return `
         <div class="row" style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin:6px 0">
-          <span>${what}<br><span class="muted">應收 ${money(x.due)}・實收 ${money(x.paid)}${x.method ? '（' + esc(x.method) + '）' : ''}${gap > 0 ? '・<span class="warn-text">差 ' + money(gap) + '</span>' : ''}${x.note ? '・' + esc(x.note) : ''}</span></span>
-          <span style="display:flex;gap:6px;flex:0 0 auto">${can && !x.paid ? `<button class="btn sm" type="button" data-rep="outPay" data-id="${esc(x.id)}">補實收</button>` : ''}
+          <span>${what}${whereText(x, o.courts) ? '<br><span class="muted">' + whereText(x, o.courts) + '</span>' : ''}<br><span class="muted">應收 ${money(x.due)}・實收 ${money(x.paid)}${x.method ? '（' + esc(x.method) + '）' : ''}${gap > 0 ? '・<span class="warn-text">差 ' + money(gap) + '</span>' : ''}${x.note ? '・' + esc(x.note) : ''}</span></span>
+          <span style="display:flex;gap:6px;flex:0 0 auto;flex-wrap:wrap;justify-content:flex-end">${can && !x.comp && x.kind !== 'racket' && o.courts && o.courts.length ? `<button class="btn sm" type="button" data-rep="outCourt" data-id="${esc(x.id)}">分面</button>` : ''}
+          ${can && !x.paid ? `<button class="btn sm" type="button" data-rep="outPay" data-id="${esc(x.id)}">補實收</button>` : ''}
           ${can && x.mine && !x.comp && (!x.status || x.status === '待確認') ? `<button class="btn sm ghost" type="button" data-rep="outDel" data-id="${esc(x.id)}">刪除</button>` : ''}</span>
         </div>`;
     }).join('');
@@ -1370,6 +1430,10 @@
       case 'outPay': { // v3.12：提前登記、還沒填實收的名單外報名
         const x = r.outside.list.find((y) => y.id === id);
         return x ? openOutsidePay(x) : null;
+      }
+      case 'outCourt': { // v3.37：分面
+        const x = r.outside.list.find((y) => y.id === id);
+        return x ? openOutsideCourt(x, r.outside.courts, (data) => rosterAct('outsideCourt', data)) : null;
       }
       case 'outDel':
         if (!confirm('刪除這筆名單外紀錄？')) return null;
@@ -1418,6 +1482,7 @@
           : `<p class="muted">本場報名費每人 ${money(unit)}。</p>
         <label>來源<select id="oSource">${o.sources.map((x) => `<option>${esc(x)}</option>`).join('')}</select></label>`}
         <label>${racket ? '支數' : '人數'}<input id="oN" type="number" inputmode="numeric" min="1" max="${max}" value="1"></label>
+        ${racket ? '' : courtSelect(o.courts)}
         <p>應收 <b id="oDue">${money(unit)}</b></p>
         <label>實收金額<input id="oGot" type="number" inputmode="numeric" min="0" value="${unit}"></label>
         <p class="muted" id="oGap"></p>
@@ -1462,6 +1527,7 @@
       method: method.value,
       last5: document.getElementById('oLast5').value,
       note: document.getElementById('oNote').value,
+      alloc: racket ? undefined : courtAlloc(nEl.value),
     }));
   }
 
