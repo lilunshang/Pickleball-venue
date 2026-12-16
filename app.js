@@ -28,6 +28,8 @@
     me: null, page: 'shifts', tab: 'roll', shiftId: '', roster: null, court: '',
     pollTimer: null, flushTimer: null, busy: false, flushing: false,
     shifts: null, stale: false, pollCount: 0,
+    rosterOld: {}, // v3.45：從快照來、還沒向伺服器更新過的名單
+    rosters: {}, grpSel: {}, grpOpen: {}, // v3.44：同時段各球面的名單、排班頁選中的球面、活動卡收合
     shiftMonth: '', monthShifts: {}, cal: { region: '', venue: '', day: '' }, // v3.1：月曆
   };
   const app = document.getElementById('app');
@@ -36,7 +38,7 @@
 
   // v3.14：開啟計時 — 手機端各段花多久（從網頁開始載入算起，毫秒），開完頁後在背景回報一次（不擋畫面）
   //   伺服器回傳 perf＝1 才回報（指令碼屬性 PERF_LOG＝off 可關閉）；超過 2.5 秒的其他請求也回報來回時間
-  const APP_VER = '3.28';
+  const APP_VER = '3.45';
   const PERF = { t: {}, srv: {}, first: '', tok: 0, hop: 0 };
   function pmark(k) { try { if (!(k in PERF.t)) PERF.t[k] = Math.round(performance.now()); } catch (e) { /* 計時失敗不影響功能 */ } }
   function perfSend(item, x) {
@@ -82,12 +84,21 @@
         state.shifts = snap.shifts || null;
         if (!state.shiftId && state.page !== 'shifts' && snap.roster && snap.roster.session.date === todayStr()) state.shiftId = snap.shiftId;
         if (snap.roster && snap.shiftId === state.shiftId) state.roster = snap.roster;
+        // v3.45：手機上也記著今天其他球面的名單（球面膠囊切換不用等；標成舊的，進現場頁後會在背景更新）
+        Object.keys(snap.rosters || {}).forEach(function (id) {
+          const r = snap.rosters[id];
+          if (r && r.session && r.session.date === todayStr()) { state.rosters[id] = r; state.rosterOld[id] = true; }
+        });
         setStale(true);
         showWho();
         const canShow = state.page === 'profile' || (state.page === 'shifts' && state.shifts) ||
           ((state.page === 'checkin' || state.page === 'report') && state.roster);
         if (canShow) { route(); PERF.first = '上次畫面'; pmark('paint'); }
       }
+      // v3.45：公開人數檔（同一個網站上的小檔，不需要身分）→ 先把上次畫面裡的人數換成最新的
+      const snapAt = snap && snap.at ? snap.at : 0;
+      let initDone = false;
+      fetchPub().then(function (pub) { if (!initDone && applyPub(pub, snapAt)) pmark('pub'); });
 
       // v2.3：上次的畫面已先顯示，這裡才等 LINE 登入
       // v3.14：上次的身分憑證還有效 → 不等 LINE 登入就先送 init（LINE 登入在背景做，完成後換上新的憑證）
@@ -99,7 +110,12 @@
       if (!tok) await liffP;
       else liffP.catch(function () { toast('LINE 連線異常，如果按鈕沒反應請關閉後重開', 'error'); });
       pmark('send');
+      // v3.45：伺服器快照 — 手機上沒有上次畫面、或上次畫面超過 30 分鐘 → 同時要一份「不讀試算表」的快照先畫，完整資料照常接著來
+      if (!PERF.first || Date.now() - snapAt > QUICK_AFTER_MS) {
+        api('quick').then(function (q) { if (!initDone && applyQuick(q, snapAt)) { pmark('quick'); if (PERF.first !== '上次畫面') { PERF.first = '伺服器快照'; pmark('paint'); } } }, function () { /* 沒有快照：照舊等完整資料 */ });
+      }
       const init = await api('init', { page: state.page, shiftId: state.shiftId });
+      initDone = true;
       pmark('init');
       PERF.srv.init = LiffKit.meta.ms;
       state.me = init.me;
@@ -108,6 +124,7 @@
       state.roster = init.roster || (state.shiftId && init.shiftId === state.shiftId ? state.roster : null);
       if (state.shiftId && !init.roster && state.page !== 'shifts') state.shiftId = '';
       state.shiftsStale = false;
+      if (state.roster) { state.rosters[state.roster.shift.shiftId] = state.roster; delete state.rosterOld[state.roster.shift.shiftId]; }
       setStale(false);
       saveSnap();
       showWho();
@@ -182,11 +199,84 @@
   }
 
   function saveSnap() {
+    const base = { at: Date.now(), me: state.me, shifts: state.shifts, shiftId: state.shiftId, roster: state.roster };
     try {
-      localStorage.setItem(SNAP_KEY, JSON.stringify({
-        at: Date.now(), me: state.me, shifts: state.shifts, shiftId: state.shiftId, roster: state.roster,
-      }));
-    } catch (e) { /* 手機不能存時略過 */ }
+      localStorage.setItem(SNAP_KEY, JSON.stringify(Object.assign({ rosters: todayRosters() }, base))); // v3.45：連今天其他球面的名單
+    } catch (e) {
+      try { localStorage.setItem(SNAP_KEY, JSON.stringify(base)); } catch (e2) { /* 手機不能存時略過 */ }
+    }
+  }
+
+  /** v3.45：今天的各面名單（存手機用；最多 12 場，存不下時 saveSnap 會整份略過 → 退回只存目前這一場） */
+  function todayRosters() {
+    const out = {};
+    const t = todayStr();
+    Object.keys(state.rosters).filter((id) => state.rosters[id] && state.rosters[id].session && state.rosters[id].session.date === t)
+      .slice(0, 12).forEach((id) => { out[id] = state.rosters[id]; });
+    return out;
+  }
+
+  /* ---------- v3.45：伺服器快照、公開人數檔 ---------- */
+
+  const QUICK_AFTER_MS = 30 * 60000;   // 手機上次畫面超過這麼久，就另外要伺服器快照
+  const PUB_MAX_AGE_MS = 4 * 3600000;  // 公開人數檔超過這麼久就不用（內容沒變時伺服器每 3 小時才更新一次時間）
+
+  function fetchPub() {
+    try {
+      if (typeof fetch !== 'function') return Promise.resolve(null);
+      const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timer = ctrl ? setTimeout(function () { ctrl.abort(); }, 4000) : null;
+      return fetch('pubsnap.json?t=' + Math.floor(Date.now() / 60000), { cache: 'no-store', signal: ctrl ? ctrl.signal : undefined })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .catch(function () { return null; })
+        .then(function (j) { if (timer) clearTimeout(timer); return j; });
+    } catch (e) { return Promise.resolve(null); }
+  }
+
+  /** 公開人數檔 → 換掉排班卡片上的人數（只在還顯示舊資料時；比手機上那份新才用）。回傳有沒有換 */
+  function applyPub(pub, snapAt) {
+    if (!pub || pub.fmt !== 1 || !Array.isArray(pub.games) || !state.stale || !state.shifts) return false;
+    if (!pub.fileAt || Date.now() - pub.fileAt > PUB_MAX_AGE_MS || pub.fileAt <= snapAt) return false;
+    const by = {};
+    pub.games.forEach((g) => { by[g.id] = g; });
+    let hit = 0;
+    state.shifts.forEach((s) => {
+      const g = s.sessionId && by[s.sessionId];
+      if (!g || !g.count || !s.count) return;
+      const keep = s.count.outside || {};
+      Object.assign(s.count, g.count, { outside: Object.assign({}, keep, g.count.outside || {}) });
+      // 各面人數：公開檔只在多面時才有；名稱對得上才換
+      hit++;
+    });
+    if (hit && state.page === 'shifts' && state.stale && modal.hidden) drawShifts(state.shifts);
+    return hit > 0;
+  }
+
+  /** 現場／回報頁沒指定場次時：今天只有一個時段就直接用（跟 pickShift 同一套） */
+  function autoShiftId() {
+    const list = (state.shifts || []).filter((s) => s.editable && s.sessionStatus !== '取消');
+    const today = list.filter((s) => s.isToday);
+    const groups = groupShifts(today.length ? today : list);
+    if (groups.length !== 1) return '';
+    return (groups[0].shifts.find((s) => s.shiftId === state.grpSel[groups[0].key]) || groups[0].shifts[0]).shiftId;
+  }
+
+  /** 伺服器快照 → 先畫（按鈕暫停，等完整資料）。比手機上那份新才用。回傳有沒有畫 */
+  function applyQuick(q, snapAt) {
+    if (!q || !q.quick || !q.me || q.me.state !== 'active' || !(q.snapAt > snapAt)) return false;
+    state.me = q.me;
+    state.shifts = q.shifts || null;
+    Object.keys(q.rosters || {}).forEach((id) => { state.rosters[id] = q.rosters[id]; state.rosterOld[id] = true; });
+    if (state.page === 'checkin' || state.page === 'report') {
+      const id = state.shiftId || autoShiftId();
+      if (id && state.rosters[id]) { state.shiftId = id; state.roster = state.rosters[id]; }
+    }
+    setStale(true);
+    showWho();
+    const canShow = (state.page === 'shifts' && state.shifts) || ((state.page === 'checkin' || state.page === 'report') && state.roster);
+    if (!canShow || !modal.hidden) return false;
+    route();
+    return true;
   }
 
   function showFatal(e) {
@@ -211,6 +301,8 @@
   }
 
   function go(page, shiftId) {
+    closeModal();
+    if (page === 'shifts') navDrop('page'); else navPush('page'); // v3.44：返回鍵先回排班
     state.page = page;
     if (shiftId !== undefined) state.shiftId = shiftId;
     window.scrollTo(0, 0);
@@ -282,7 +374,7 @@
 
   /** 輪轉、比分類動作只回傳 game 與簽章；其他動作回傳完整名單 */
   function applyResult(res) {
-    if (res.people) state.roster = res;
+    if (res.people) { state.roster = res; state.rosters[res.shift.shiftId] = res; delete state.rosterOld[res.shift.shiftId]; }
     else if (res.game && state.roster) {
       state.roster.game = res.game;
       state.roster.sig = res.sig;
@@ -344,29 +436,181 @@
     }
     app.innerHTML = '<h1>我的排班</h1><div id="calBox"></div>';
     MonthCal.render(document.getElementById('calBox'), {
-      month: month, today: todayStr(), items: items, state: state.cal, unit: '場',
+      month: month, today: todayStr(), items: groupShifts(items), state: state.cal, unit: '個時段',
       emptyText: '這個月沒有你的排班。排班由營運安排，有新的排班時會在前一晚提醒你。',
       dayText: (its) => { // v3.11：日期下方顯示已報名人數（今天以後）
-        const cs = its.filter((x) => x.count);
+        const cs = [].concat(...its.map((g) => g.shifts)).filter((x) => x.count);
         return cs.length ? cs.reduce((t, x) => t + x.count.reg, 0) + ' 人' : '';
       },
       onMonth: (m) => { state.shiftMonth = m; state.cal.day = ''; renderShifts(); window.scrollTo(0, 0); },
-      itemNode: shiftNode,
+      itemNode: groupNode,
     });
   }
 
-  function shiftNode(s) {
+  /* ---------- v3.44：同據點同時段的場次合成一張「活動卡」，用球面膠囊切換（業主 12/16）---------- */
+
+  function slotKey(s) { return [s.date, s.venueId, s.start, s.end].join('|'); }
+  function allShifts() { return [].concat(state.shifts || [], ...Object.values(state.monthShifts)); }
+  /** 膠囊上的字：球面名稱（伺服器沒給時用球敘名稱「・」後面那段） */
+  function courtLabel(s) { return s.courtNames || String(s.sessionName || '').split('・').pop(); }
+  function typeLabel(s) { return s.typeName || String(s.sessionName || '').split('・').pop(); }
+  function shortType(s) { return typeLabel(s).replace(/球敘$/, '') || '球敘'; }
+
+  /** 排班清單 → 活動（同一天、同據點、同時段）；取消的場次各自一張，不併進來 */
+  function groupShifts(list) {
+    const out = [];
+    const by = {};
+    const perDay = {};
+    list.forEach((s) => {
+      const k = slotKey(s) + (s.sessionStatus === '取消' ? '|x' + s.shiftId : '');
+      let g = by[k];
+      if (!g) {
+        g = by[k] = { key: k, date: s.date, start: s.start, end: s.end, venue: s.venue, venueId: s.venueId, region: s.region, shifts: [] };
+        out.push(g);
+        (perDay[s.date] = perDay[s.date] || []).push(g);
+      }
+      g.shifts.push(s);
+    });
+    Object.keys(perDay).forEach((d) => { perDay[d].forEach((g, i) => { g.first = i === 0; g.dayGroups = perDay[d]; }); });
+    return out;
+  }
+
+  /** 還沒收款的筆數：有名單就用名單（含名單外），沒有就用排班頁的人數 */
+  function oweOf(s) {
+    const r = state.rosters[s.shiftId];
+    if (r) return r.people.filter((p) => p.status === '已報名' && p.hasAr && p.unpaid > 0).length + outsideOwe(r).length;
+    return s.count ? s.count.unpaid || 0 : 0;
+  }
+  function outsideOwe(r) {
+    return ((r.outside && r.outside.list) || []).filter((x) => !x.comp && x.due > x.paid);
+  }
+
+  /** 球面膠囊：mode＝shift（排班：報名人數）／live（現場：在場人數） */
+  function capsRow(shifts, curId, mode) {
+    return '<div class="caps">' + shifts.map((s) => {
+      const c = s.count;
+      const r = state.rosters[s.shiftId];
+      let sub = c ? '報名 ' + c.reg + (c.cap ? '／' + c.cap : '') : '';
+      if (mode === 'live' && r) sub = '在場 ' + r.summary.present + '／' + r.summary.registered;
+      const n = oweOf(s);
+      return `<button type="button" data-cap="${esc(s.shiftId)}" class="${s.shiftId === curId ? 'on' : ''}">
+        <b>${esc(courtLabel(s))}</b><span>${esc(shortType(s))}</span><span>${esc(sub)}</span>
+        ${n ? `<i class="capdot" aria-label="還沒收款 ${n} 筆">${n}</i>` : ''}</button>`;
+    }).join('') + '</div>';
+  }
+
+  /** 當天總覽：一天有兩場以上才顯示（今天以後） */
+  function dayOverview(g) {
+    const all = [].concat(...g.dayGroups.map((x) => x.shifts)).filter((s) => s.count);
+    if (all.length < 2) return null;
+    const sum = (f) => all.reduce((t, s) => t + (f(s.count) || 0), 0);
     const div = document.createElement('div');
-    div.className = 'card shift' + (s.isToday ? ' today' : '') + (s.sessionStatus === '取消' ? ' cancelled' : '') + (s.cover ? ' cover' : '');
+    div.className = 'card dayov';
+    div.innerHTML = `<div class="ov-title">這天總覽</div>
+      <div class="ov-grid">
+        <div><b>${g.dayGroups.length}</b><span>時段</span></div>
+        <div><b>${all.length}</b><span>球面／場</span></div>
+        <div><b>${sum((c) => c.reg + ((c.outside && c.outside.heads) || 0))}</b><span>報名＋名單外</span></div>
+        <div class="${sum((c) => c.unpaid) ? 'warn' : ''}"><b>${sum((c) => c.unpaid)}</b><span>還沒付款</span></div>
+      </div>`;
+    return div;
+  }
+
+  /** 活動卡：標題（一天有多個時段時可收合）＋球面膠囊＋選中那一面的內容 */
+  function groupNode(g) {
+    const wrap = document.createElement('div');
+    if (g.first) { const ov = dayOverview(g); if (ov) wrap.appendChild(ov); }
+    const live = g.shifts.filter((s) => s.sessionStatus !== '取消');
+    if (g.shifts.length === 1 && g.dayGroups.length === 1) { wrap.appendChild(shiftNode(g.shifts[0])); return wrap; }
+    const canFold = g.dayGroups.length > 1;
+    const hasToday = g.shifts.some((s) => s.isToday);
+    const open = !canFold || (state.grpOpen[g.key] === undefined ? (hasToday ? g === g.dayGroups.filter((x) => x.shifts.some((s) => s.editable && s.sessionStatus !== '取消'))[0] || g.first : g.first) : state.grpOpen[g.key]);
+    let cur = g.shifts.find((s) => s.shiftId === state.grpSel[g.key]) || live[0] || g.shifts[0];
+    const reg = g.shifts.filter((s) => s.count).reduce((t, s) => t + s.count.reg, 0);
+    const owe = g.shifts.reduce((t, s) => t + oweOf(s), 0);
+    const card = document.createElement('div');
+    card.className = 'card grp' + (hasToday ? ' today' : '');
+    card.innerHTML = `
+      <button type="button" class="grp-head" ${canFold ? `aria-expanded="${open ? 'true' : 'false'}"` : 'disabled'}>
+        <span>
+          <span class="slot">${esc(g.start)}–${esc(g.end)}${hasToday ? '<span class="tag green">今天</span>' : ''}</span>
+          <span class="title">${esc(g.venue)}</span>
+          <span class="muted">${g.shifts.length > 1 ? g.shifts.length + ' 面' : esc(courtLabel(g.shifts[0]))}${g.shifts.some((s) => s.count) ? '・報名 ' + reg + ' 人' : ''}${g.shifts[0].sessionStatus === '取消' ? '（已取消）' : ''}</span>
+        </span>
+        <span class="grp-side">${owe ? `<span class="tag orange">待收 ${owe}</span>` : ''}${canFold ? `<span class="car">${open ? '▾' : '▸'}</span>` : ''}</span>
+      </button>
+      ${open && g.shifts.length > 1 ? capsRow(g.shifts, cur.shiftId, 'shift') : ''}`;
+    if (open) card.appendChild(shiftNode(cur, true));
+    const head = card.querySelector('.grp-head');
+    if (canFold) head.addEventListener('click', () => { state.grpOpen[g.key] = !open; redrawShifts(); });
+    card.querySelectorAll('[data-cap]').forEach((b) => b.addEventListener('click', () => { state.grpSel[g.key] = b.dataset.cap; redrawShifts(); }));
+    wrap.appendChild(card);
+    return wrap;
+  }
+
+  function redrawShifts() {
+    const m = state.shiftMonth && state.shiftMonth !== MonthCal.thisMonth() ? state.shiftMonth : '';
+    drawShifts(m ? state.monthShifts[m] || [] : state.shifts || [], m || undefined);
+  }
+
+  /** 現場／回報頁最上面的球面膠囊：同一天、同據點、同時段、可操作的場次 */
+  function siblingsOf(shiftId) {
+    const all = allShifts();
+    const cur = all.find((s) => s.shiftId === shiftId);
+    if (!cur) return [];
+    const seen = {};
+    return all.filter((s) => slotKey(s) === slotKey(cur) && s.sessionStatus !== '取消' && !seen[s.shiftId] && (seen[s.shiftId] = true));
+  }
+  function siblingCaps() {
+    const sib = siblingsOf(state.shiftId);
+    return sib.length > 1 ? capsRow(sib, state.shiftId, 'live') : '';
+  }
+  function bindCaps() {
+    app.querySelectorAll('[data-cap]').forEach((b) => b.addEventListener('click', () => switchShift(b.dataset.cap)));
+  }
+  /** 換球面：有讀過就先畫，再到伺服器拿最新的 */
+  function switchShift(id) {
+    if (id === state.shiftId || state.busy) return;
+    stopPoll();
+    state.shiftId = id;
+    state.court = '';
+    const have = state.rosters[id];
+    if (have) {
+      state.roster = have;
+      if (state.page === 'report') renderReport(); else { drawSession(); startPoll(); }
+      refreshRoster(true);
+    } else {
+      state.roster = null;
+      route();
+    }
+  }
+  /** 進現場頁後，背景把同時段其他面的名單讀好（切換不用等、膠囊上的數字才準） */
+  async function prefetchSiblings() {
+    const sib = siblingsOf(state.shiftId).filter((s) => s.shiftId !== state.shiftId && (!state.rosters[s.shiftId] || state.rosterOld[s.shiftId])); // v3.45：快照來的也要更新
+    for (const s of sib) {
+      if (state.stale || state.page === 'shifts') return;
+      try {
+        state.rosters[s.shiftId] = await api('roster', { shiftId: s.shiftId });
+        delete state.rosterOld[s.shiftId];
+        if (state.page === 'checkin' && modal.hidden && !state.busy) drawSession();
+      } catch (e) { return; }
+    }
+  }
+
+  function shiftNode(s, inner) {
+    const div = document.createElement('div');
+    div.className = (inner ? 'shift inner' : 'card shift' + (s.isToday ? ' today' : '')) + (s.sessionStatus === '取消' ? ' cancelled' : '') + (s.cover ? ' cover' : '');
     div.innerHTML = `
+        ${inner ? `<div class="row"><div class="title">${esc(courtLabel(s))}・${esc(typeLabel(s))}</div><span class="tag${s.cover ? ' orange' : ''}">${esc(s.arrive)}</span></div>` : `
         <div class="row">
           <div>
             <div class="slot">${esc(s.start)}–${esc(s.end)}${s.isToday ? '<span class="tag green">今天</span>' : ''}</div>
             <div class="title">${esc(s.venue)}</div>
-            <div class="muted">${esc(s.sessionName)}${s.sessionStatus === '取消' ? '（已取消）' : ''}</div>
+            <div class="muted">${esc(s.sessionName)}${s.courtNames ? '・' + esc(s.courtNames) : ''}${s.sessionStatus === '取消' ? '（已取消）' : ''}</div>
           </div>
           <span class="tag${s.cover ? ' orange' : ''}">${esc(s.arrive)}</span>
         </div>
+        `}
         ${s.cover ? `<div class="coverbar">${s.cover.none ? '你這天請假，這場<b>還沒安排代班</b>（行政客服處理中）。' : '你這天請假，由 <b>' + esc(s.cover.by) + '</b> 代班。'}<br>你可以看報名名單、＋名單外報名；點名、收款、收班回報由代班場主負責。</div>` : ''}
         ${s.editable && s.sessionStatus !== '取消' ? `
         <div class="actions">
@@ -443,7 +687,7 @@
           <button class="btn" id="ocOk">儲存</button>
         </div>
       </div>`;
-    modal.hidden = false;
+    showModal();
     const ins = Array.from(modal.querySelectorAll('.ocN'));
     const sum = () => ins.reduce((t, i) => t + Math.max(0, Math.floor(Number(i.value) || 0)), 0);
     const sync = () => {
@@ -502,7 +746,7 @@
           <button class="btn" id="oOk">儲存</button>
         </div>
       </div>`;
-    modal.hidden = false;
+    showModal();
     const nEl = document.getElementById('oN');
     const gotEl = document.getElementById('oGot');
     const method = document.getElementById('oMethod');
@@ -565,18 +809,21 @@
     const list = state.shifts.filter((s) => s.editable && s.sessionStatus !== '取消');
     const today = list.filter((s) => s.isToday);
     const candidates = today.length ? today : list;
-    if (candidates.length === 1) return (state.shiftId = candidates[0].shiftId);
     if (!candidates.length) {
       renderNotice('今天沒有你的排班', '如果你正在現場，請確認營運是否已排班，或在聊天室告訴總場主。');
       return '';
     }
-    app.innerHTML = '<h1>選擇場次</h1>' + candidates.map((s) => `
-      <button class="card pick" data-shift="${esc(s.shiftId)}">
-        <div class="date">${esc(s.date)}</div>
-        <div class="title">${esc(s.start)}–${esc(s.end)}　${esc(s.venue)}</div>
-        <div class="muted">${esc(s.sessionName)}</div>
+    // v3.44：同據點同時段的幾面算一個活動，進去後用膠囊切換；不同時段才需要選
+    const groups = groupShifts(candidates);
+    const firstOf = (g) => (g.shifts.find((s) => s.shiftId === state.grpSel[g.key]) || g.shifts[0]).shiftId;
+    if (groups.length === 1) return (state.shiftId = firstOf(groups[0]));
+    app.innerHTML = '<h1>選擇時段</h1>' + groups.map((g, i) => `
+      <button class="card pick" data-grp="${i}">
+        <div class="date">${esc(g.date)}</div>
+        <div class="title">${esc(g.start)}–${esc(g.end)}　${esc(g.venue)}</div>
+        <div class="muted">${esc(g.shifts.map(courtLabel).join('、'))}</div>
       </button>`).join('');
-    app.querySelectorAll('[data-shift]').forEach((b) => b.addEventListener('click', () => go(page, b.dataset.shift)));
+    app.querySelectorAll('[data-grp]').forEach((b) => b.addEventListener('click', () => go(page, firstOf(groups[Number(b.dataset.grp)]))));
     return '';
   }
 
@@ -592,6 +839,7 @@
         // 排班頁正在預先載入同一場時，等它就好，不重複呼叫
         state.roster = state.prefetch && state.prefetch.id === shiftId
           ? await state.prefetch.p : await api('roster', { shiftId: shiftId });
+        state.rosters[shiftId] = state.roster;
         saveSnap();
       }
     } catch (e) {
@@ -599,7 +847,7 @@
       return showFatal(e);
     }
     drawSession();
-    if (!state.stale) startPoll();
+    if (!state.stale) { startPoll(); setTimeout(prefetchSiblings, 400); }
   }
 
   function drawSession() {
@@ -619,9 +867,10 @@
     }[state.tab]();
 
     app.innerHTML = `
+      ${siblingCaps()}
       <div class="card head">
         <div class="title">${esc(s.name)} <span class="tag ${(s.typeRule || s.type) === '不限' ? '' : 'blue'}">${esc(s.type)}</span></div>
-        <div class="muted">${esc(s.date)}　${esc(s.start)}–${esc(s.end)}　${esc(s.venue)}</div>
+        <div class="muted">${esc(s.date)}　${esc(s.start)}–${esc(s.end)}　${esc(s.venue)}${r.courts.length ? '　' + esc(r.courts.map((c) => c.name).join('、')) : ''}</div>
         <div class="stats">
           <div><b>${sum.present}</b><span>在場</span></div>
           <div><b>${sum.registered}</b><span>報名／學員名額 ${s.capacity || '—'}${s.hostSeat ? '（＋場主 1）' : ''}</span></div>
@@ -669,6 +918,10 @@
     }));
     const btnRefresh = document.getElementById('btnRefresh');
     if (btnRefresh) btnRefresh.addEventListener('click', refreshRoster);
+    bindCaps();
+    app.querySelectorAll('[data-oh]').forEach((b) => b.addEventListener('click', () => rosterAct('outsideHere', { id: b.dataset.oh, courtId: b.dataset.ohc, n: Number(b.dataset.ohn) }))); // v3.44
+    const toRep = document.getElementById('btnToReport');
+    if (toRep) toRep.addEventListener('click', () => go('report'));
     app.querySelectorAll('[data-act]').forEach((b) => b.addEventListener('click', onAction));
   }
 
@@ -693,7 +946,7 @@
     const none = r.people.filter((p) => p.status === '已報名' && !r.courts.some((c) => c.id === p.court));
     if (none.length) groups.push({ id: '', name: '未分面', people: none });
 
-    let html = `<div class="listhead"><span>名單（${r.summary.registered}）</span><button class="link" id="btnRefresh">重新整理</button></div>`;
+    let html = oweBanner(r) + `<div class="listhead"><span>名單（${r.summary.registered}）</span><button class="link" id="btnRefresh">重新整理</button></div>`;
     if (walkins.length) {
       html += '<div class="group-title">現場待確認</div>' + walkins.map((p) => personRow(p, can)).join('');
     }
@@ -701,7 +954,9 @@
       const here = g.people.filter((p) => p.attend === '出席' && !p.left).length;
       html += `<div class="group-title">${esc(g.name)}<span class="muted">　在場 ${here}／${g.people.length}${g.comp ? '　＋同行 ' + g.comp + ' 人（後台登記，沒有個別名單）' : ''}</span></div>`;
       html += g.people.length ? g.people.map((p) => personRow(p, can)).join('') : '<div class="card muted">沒有人</div>';
+      html += outsideRows(r, g.id); // v3.44：這一面的名單外
     });
+    html += outsideRows(r, null);
     if (r.waitlist.length) {
       html += `<div class="group-title">候補（${r.waitlist.length}）</div>`;
       if (!r.session.started) html += '<p class="muted">開打前由系統自動遞補，開打後可在這裡讓現場的候補者上場。</p>';
@@ -714,6 +969,65 @@
         </div>`).join('');
     }
     return html;
+  }
+
+  /** v3.44：點名頁最上面的「還沒收」提醒（名單內未付＋名單外未收），可直接去收班回報 */
+  function oweBanner(r) {
+    const ppl = r.people.filter((p) => p.status === '已報名' && p.hasAr && p.unpaid > 0);
+    const outs = outsideOwe(r);
+    const n = ppl.length + outs.length;
+    if (!n) return '';
+    const amt = ppl.reduce((t, p) => t + p.unpaid, 0) + outs.reduce((t, x) => t + (x.due - x.paid), 0);
+    return `<div class="owebar"><span>這一場還有 <b>${n}</b> 筆沒收，共 <b>${money(amt)}</b>。收班前請收清</span><button class="btn sm amber" type="button" id="btnToReport">收班回報</button></div>`;
+  }
+
+  /** v3.44：各面的名單外（人數＋收款狀況）；courtId＝null → 多面時還沒分面的 */
+  function outsideRows(r, courtId) {
+    const list = ((r.outside && r.outside.list) || []).filter((x) => x.kind !== 'racket');
+    if (!list.length) return '';
+    const multi = r.courts.length > 1;
+    const used = (x) => r.courts.reduce((t, c) => t + ((x.alloc && x.alloc[c.id]) || 0), 0);
+    const rows = list.map((x) => {
+      let n = 0;
+      if (courtId === null) n = multi ? x.n - used(x) : 0;
+      else if (courtId === '') n = 0;
+      else n = multi ? (x.alloc && x.alloc[courtId]) || 0 : x.n;
+      if (n <= 0) return '';
+      const hk = multi && courtId ? courtId : '_';
+      const here = Math.min(n, (x.here && x.here[hk]) || 0);
+      const step = r.outside.hereOn && r.session.editable
+        ? `<div class="btns"><button class="btn sm ghost" type="button" aria-label="到場人數減一" data-oh="${esc(x.id)}" data-ohc="${esc(multi && courtId ? courtId : '')}" data-ohn="${here - 1}" ${here <= 0 ? 'disabled' : ''}>−</button>
+            <button class="btn sm" type="button" aria-label="到場人數加一" data-oh="${esc(x.id)}" data-ohc="${esc(multi && courtId ? courtId : '')}" data-ohn="${here + 1}" ${here >= n ? 'disabled' : ''}>＋</button></div>` : '';
+      const owe = x.due - x.paid;
+      const who = x.comp ? '同行' + (x.name ? '・' + esc(x.name) : '') : '名單外・' + esc(x.source || '其他');
+      return `<div class="card person outrow"><div class="row"><div>
+          <div class="name">${who} ${n} 人${multi && n !== x.n ? `<span class="muted">（整筆 ${x.n} 人）</span>` : ''}</div>
+          <div class="muted">${r.outside.hereOn ? '到場 <b>' + here + '</b>／' + n : '沒有個別名單'}　${owe > 0 ? `<span class="due">未收 ${money(owe)}</span>` : '<span class="paid">已收 ' + money(x.paid) + '</span>'}</div>
+        </div>${step}</div></div>`;
+    }).join('');
+    if (!rows) return '';
+    return (courtId === null ? '<div class="group-title">名單外・還沒分面<span class="muted">　到「收班回報」按「分面」</span></div>' : '') + rows;
+  }
+
+  /** v3.44：沒付款的人簽到 → 先問要不要現在收（業主 12/16） */
+  function openPayPrompt(person, doPresent) {
+    modal.innerHTML = `
+      <div class="sheet">
+        <h2>${esc(person.name)} 還沒付款</h2>
+        <p class="muted">${person.cash ? '報名時選了現場付現金。' : '線上還沒付款。'}要付 <b>${money(person.unpaid)}</b>${person.payer ? '（付款人 ' + esc(person.payer) + '）' : ''}</p>
+        <button class="btn block amber" id="ppPay">簽到，並現在收款</button>
+        <button class="btn block ghost" id="ppLater" style="margin-top:8px">先簽到，等等再收</button>
+        <button class="btn block ghost" id="ppCancel" style="margin-top:8px">取消</button>
+      </div>`;
+    showModal();
+    document.getElementById('ppCancel').addEventListener('click', closeModal);
+    document.getElementById('ppLater').addEventListener('click', () => { closeModal(); doPresent(); });
+    document.getElementById('ppPay').addEventListener('click', async () => {
+      closeModal();
+      await doPresent();
+      const p = state.roster && state.roster.people.find((x) => x.regId === person.regId);
+      if (p && p.hasAr && p.unpaid > 0) openCollect(p);
+    });
   }
 
   function personRow(p, can) {
@@ -870,7 +1184,7 @@
           <button class="btn" id="sOk">儲存</button>
         </div>
       </div>`;
-    modal.hidden = false;
+    showModal();
     const inA = document.getElementById('sA');
     const inB = document.getElementById('sB');
     const errEl = document.getElementById('sErr');
@@ -1000,12 +1314,16 @@
     switch (b.dataset.act) {
       case 'present': {
         // 先更新畫面，再送出；失敗時 rosterAct 會提示，並重新整理名單
-        const now = new Date();
-        person.attend = '出席';
-        person.time = String(now.getHours()).padStart(2, '0') + ':' + String(now.getMinutes()).padStart(2, '0');
-        drawSession();
-        return rosterAct('checkin', { regId: id, attend: '出席' }, person.name + ' 已簽到')
-          .then((res) => { if (!res) refreshRoster(true); });
+        const doPresent = () => {
+          const now = new Date();
+          person.attend = '出席';
+          person.time = String(now.getHours()).padStart(2, '0') + ':' + String(now.getMinutes()).padStart(2, '0');
+          drawSession();
+          return rosterAct('checkin', { regId: id, attend: '出席' }, person.name + ' 已簽到')
+            .then((res) => { if (!res) refreshRoster(true); });
+        };
+        if (person.hasAr && person.unpaid > 0) return openPayPrompt(person, doPresent); // v3.44
+        return doPresent();
       }
       case 'accept':
         return chooseCourt('接受 ' + person.name + ' 的現場報名', '會成立報名、建立應收並完成簽到。', person.court,
@@ -1058,7 +1376,7 @@
         <div class="choice">${courts.map((c) => `<button class="btn ${c.id === preset ? '' : 'ghost'}" data-c="${esc(c.id)}">${esc(c.name)}</button>`).join('')}</div>
         <div class="actions"><button class="btn ghost" id="mCancel">取消</button></div>
       </div>`;
-    modal.hidden = false;
+    showModal();
     document.getElementById('mCancel').addEventListener('click', closeModal);
     modal.querySelectorAll('[data-c]').forEach((b) => b.addEventListener('click', () => done(b.dataset.c)));
   }
@@ -1094,7 +1412,7 @@
           ${r.session.racket.left === 0 ? '' : '<button class="btn block amber" id="mRent">現場租球拍</button>'}` : ''}
         <div class="actions"><button class="btn ghost" id="mCancel">關閉</button></div>
       </div>`;
-    modal.hidden = false;
+    showModal();
     const on = (sel, fn) => { const el = document.getElementById(sel); if (el) el.addEventListener('click', fn); };
     on('mCancel', closeModal);
     on('mUndoLeave', () => rosterAct('leave', { regId: p.regId, undo: true }));
@@ -1124,7 +1442,7 @@
           <button class="btn" id="eOk">${m ? '儲存' : '新增'}</button>
         </div>
       </div>`;
-    modal.hidden = false;
+    showModal();
     document.getElementById('eCancel').addEventListener('click', closeModal);
     const del = document.getElementById('eDel');
     if (del) del.addEventListener('click', () => {
@@ -1169,7 +1487,7 @@
           <button class="btn" id="cOk">確認收款</button>
         </div>
       </div>`;
-    modal.hidden = false;
+    showModal();
     const method = document.getElementById('cMethod');
     method.addEventListener('change', () => {
       document.getElementById('cLast5Wrap').hidden = method.value !== '轉帳';
@@ -1218,7 +1536,7 @@
           <button class="btn" id="rOk">確認租出並收款</button>
         </div>
       </div>`;
-    modal.hidden = false;
+    showModal();
     const nEl = document.getElementById('rN');
     const method = document.getElementById('rMethod');
     nEl.addEventListener('change', () => { document.getElementById('rSum').textContent = money(Number(nEl.value) * rk.fee); });
@@ -1229,7 +1547,36 @@
     }));
   }
 
+  /* ---------- v3.44：手機返回鍵（業主 12/16：按返回直接跳回官方帳號）----------
+   * 開視窗、離開排班頁時各留一筆瀏覽紀錄；按返回＝先關視窗 → 再回排班 → 最外層才離開
+   */
+  const nav = { stack: [], skip: 0 };
+  function navPush(kind) {
+    if (nav.stack[nav.stack.length - 1] === kind) return;
+    nav.stack.push(kind);
+    try { history.pushState({ k: kind, n: nav.stack.length }, ''); } catch (e) { nav.stack.pop(); }
+  }
+  /** 畫面自己關掉（按取消、切回排班）→ 把那筆紀錄退掉，不然之後要多按一次返回 */
+  function navDrop(kind) {
+    const i = nav.stack.lastIndexOf(kind);
+    if (i < 0) return;
+    nav.stack.splice(i, 1);
+    nav.skip += 1;
+    try { history.back(); } catch (e) { nav.skip -= 1; }
+  }
+  window.addEventListener('popstate', () => {
+    if (nav.skip > 0) { nav.skip -= 1; return; }
+    const k = nav.stack.pop();
+    if (k === 'modal') { modal.hidden = true; modal.innerHTML = ''; return; }
+    if (k === 'page' && state.me) { state.page = 'shifts'; window.scrollTo(0, 0); route(); }
+  });
+  function showModal() {
+    modal.hidden = false;
+    navPush('modal');
+  }
+
   function closeModal() {
+    if (!modal.hidden) navDrop('modal');
     modal.hidden = true;
     modal.innerHTML = '';
   }
@@ -1238,7 +1585,12 @@
   async function refreshRoster(force) {
     if (!state.shiftId || (!force && (state.busy || !modal.hidden))) return;
     try {
-      state.roster = await api('roster', { shiftId: state.shiftId });
+      const sid = state.shiftId;
+      const got = await api('roster', { shiftId: sid });
+      state.rosters[sid] = got;
+      delete state.rosterOld[sid];
+      if (sid !== state.shiftId) return; // 讀的時候已經換到別面
+      state.roster = got;
       saveSnap();
       if (state.page === 'checkin' && modal.hidden) drawSession();
     } catch (e) {
@@ -1282,6 +1634,7 @@
       if (!state.roster || state.roster.shift.shiftId !== shiftId || state.stale) {
         loading();
         state.roster = await api('roster', { shiftId: shiftId });
+        state.rosters[shiftId] = state.roster;
         saveSnap();
       }
       r = state.roster;
@@ -1298,6 +1651,7 @@
 
     app.innerHTML = `
       <h1>收班回報</h1>
+      ${siblingCaps()}
       <div class="card head">
         <div class="title">${esc(s.name)}</div>
         <div class="muted">${esc(s.date)}　${esc(s.start)}–${esc(s.end)}　${esc(s.venue)}</div>
@@ -1350,6 +1704,7 @@
     form.querySelectorAll('input[name=match]').forEach((el) => el.addEventListener('change', showDiff));
     showDiff();
     app.querySelectorAll('[data-rep]').forEach((b) => b.addEventListener('click', () => onReportAction(b))); // v3.9
+    bindCaps();
 
     form.addEventListener('submit', async (ev) => {
       ev.preventDefault();
@@ -1457,7 +1812,7 @@
           <button class="btn" id="pOk">送出</button>
         </div>
       </div>`;
-    modal.hidden = false;
+    showModal();
     const method = document.getElementById('pMethod');
     method.value = x.source === '匹客城' ? '匹客城' : '現金';
     method.addEventListener('change', () => { document.getElementById('pLast5Wrap').hidden = method.value !== '轉帳'; });
@@ -1495,7 +1850,7 @@
           <button class="btn" id="oOk">送出</button>
         </div>
       </div>`;
-    modal.hidden = false;
+    showModal();
     const nEl = document.getElementById('oN');
     const gotEl = document.getElementById('oGot');
     const method = document.getElementById('oMethod');

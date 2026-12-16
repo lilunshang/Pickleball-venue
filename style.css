@@ -316,3 +316,43 @@ body.stale #app .btn, body.stale #app [data-act] { opacity: .55; pointer-events:
 .due-item { padding: 10px 12px; display: flex; flex-direction: column; gap: 3px; }
 .due-item + .due-item { border-top: 1px dashed var(--line, #dde3de); }
 .due-item .small, .muted.small { font-size: 12px; }
+
+/* v3.44：球面膠囊、活動卡、當天總覽、還沒收提醒（業主 12/16） */
+.caps { display: flex; gap: 8px; margin: 4px 0 12px; }
+.caps button {
+  appearance: none; flex: 1; min-width: 0; position: relative; text-align: center; cursor: pointer;
+  border: 1px solid var(--line); background: #fff; border-radius: 14px; padding: 8px 4px; font: inherit; color: var(--text);
+}
+.caps button b { display: block; font-size: 16px; }
+.caps button > span { display: block; font-size: 12px; line-height: 16px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.caps button.on { background: var(--brand); border-color: var(--brand); color: #fff; }
+.caps button.on > span { color: #fff; }
+.capdot {
+  position: absolute; top: -7px; right: -3px; min-width: 20px; height: 20px; line-height: 20px; padding: 0 4px; box-sizing: border-box;
+  border-radius: 10px; background: var(--orange); color: #fff; font-size: 12px; font-style: normal; font-weight: 700;
+}
+.grp.today { border-color: var(--brand); box-shadow: 0 0 0 1px var(--brand) inset; }
+.grp-head {
+  appearance: none; display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; width: 100%;
+  border: 0; background: none; padding: 0; margin: 0 0 10px; font: inherit; color: inherit; text-align: left; cursor: pointer;
+}
+.grp-head:disabled { cursor: default; color: inherit; }
+.grp-head > span:first-child > span { display: block; }
+.grp-head .slot { font-weight: 700; font-size: 17px; }
+.grp-side { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; }
+.grp-side .car { color: var(--muted); font-size: 16px; }
+.grp > .grp-head:last-child { margin-bottom: 0; }
+.shift.inner { border-top: 1px solid var(--line); padding-top: 12px; }
+.dayov .ov-title { font-weight: 700; margin-bottom: 8px; }
+.ov-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; text-align: center; }
+.ov-grid > div { background: #f4f6f5; border-radius: 8px; padding: 8px 2px; }
+.ov-grid b { display: block; font-size: 18px; }
+.ov-grid span { font-size: 11px; color: var(--muted); }
+.ov-grid .warn { background: var(--orange-soft); }
+.ov-grid .warn b, .ov-grid .warn span { color: var(--orange); }
+.owebar {
+  display: flex; align-items: center; gap: 10px; margin-bottom: 10px; padding: 10px 12px; border-radius: 12px;
+  background: var(--orange-soft); color: var(--orange); font-size: 14px;
+}
+.owebar > span { flex: 1; }
+.outrow { background: #f4f6f5; }
