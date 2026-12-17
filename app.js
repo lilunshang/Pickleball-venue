@@ -38,7 +38,7 @@
 
   // v3.14：開啟計時 — 手機端各段花多久（從網頁開始載入算起，毫秒），開完頁後在背景回報一次（不擋畫面）
   //   伺服器回傳 perf＝1 才回報（指令碼屬性 PERF_LOG＝off 可關閉）；超過 2.5 秒的其他請求也回報來回時間
-  const APP_VER = '3.45';
+  const APP_VER = '3.46';
   const PERF = { t: {}, srv: {}, first: '', tok: 0, hop: 0 };
   function pmark(k) { try { if (!(k in PERF.t)) PERF.t[k] = Math.round(performance.now()); } catch (e) { /* 計時失敗不影響功能 */ } }
   function perfSend(item, x) {
@@ -176,7 +176,7 @@
   }
 
   function showWho() {
-    document.getElementById('who').textContent = state.me.profile ? state.me.profile.name : state.me.lineName;
+    document.getElementById('who').textContent = '場主・' + (state.me.profile ? state.me.profile.name : state.me.lineName); // v3.46：頁首改成「場主・名字」
   }
 
   function todayStr() {
@@ -277,6 +277,60 @@
     if (!canShow || !modal.hidden) return false;
     route();
     return true;
+  }
+
+  /* ---------- v3.46：區塊收合（Imperfect 12/17：每個區塊太長要可以收起來） ----------
+     白卡片最上面的標題（h2）、名單裡每一組的標題（group-title）點一下＝收合／展開；記在這支手機上，下次開還是一樣。
+     畫面每次重畫（30 秒自動更新也是）之後重新套用一次。 */
+  const FOLD_KEY = 'venue.folds.v1';
+  let folds = {};
+  try { folds = JSON.parse(localStorage.getItem(FOLD_KEY) || '{}') || {}; } catch (e) { folds = {}; }
+  function foldKey(el) {
+    const t = el.firstChild && el.firstChild.nodeType === 3 ? el.firstChild.textContent : el.textContent;
+    return state.page + '|' + String(t || '').replace(/[\d\s／/()（）,.:：$]|NT/g, '').slice(0, 20);
+  }
+  function applyFolds() {
+    app.querySelectorAll('.card:not(.notice) > h2:first-child').forEach((h) => {
+      const off = !!folds[foldKey(h)];
+      h.classList.add('foldable');
+      h.setAttribute('role', 'button');
+      h.setAttribute('tabindex', '0');
+      h.setAttribute('aria-expanded', off ? 'false' : 'true');
+      h.parentNode.classList.toggle('folded', off);
+    });
+    app.querySelectorAll('.group-title').forEach((g) => {
+      const off = !!folds[foldKey(g)];
+      g.classList.add('foldable');
+      g.classList.toggle('is-folded', off);
+      g.setAttribute('role', 'button');
+      g.setAttribute('tabindex', '0');
+      g.setAttribute('aria-expanded', off ? 'false' : 'true');
+      for (let n = g.nextElementSibling; n && !n.matches('.group-title, .listhead, .seg, .owebar, h1'); n = n.nextElementSibling) {
+        if (off) n.setAttribute('data-foldhide', '1'); else n.removeAttribute('data-foldhide');
+      }
+    });
+  }
+  function toggleFold(el) {
+    const k = foldKey(el);
+    if (folds[k]) delete folds[k]; else folds[k] = 1;
+    try { localStorage.setItem(FOLD_KEY, JSON.stringify(folds)); } catch (e) { /* 存不了就只在這次有效 */ }
+    applyFolds();
+  }
+  app.addEventListener('click', (ev) => {
+    const el = ev.target.closest('.foldable');
+    if (!el || ev.target.closest('button, a, input, select')) return;
+    toggleFold(el);
+  });
+  app.addEventListener('keydown', (ev) => {
+    if ((ev.key === 'Enter' || ev.key === ' ') && ev.target.classList && ev.target.classList.contains('foldable')) { ev.preventDefault(); toggleFold(ev.target); }
+  });
+  if (typeof MutationObserver !== 'undefined') {
+    let foldQueued = false;
+    new MutationObserver(() => {
+      if (foldQueued) return;
+      foldQueued = true;
+      Promise.resolve().then(() => { foldQueued = false; applyFolds(); });
+    }).observe(app, { childList: true, subtree: true });
   }
 
   function showFatal(e) {
@@ -522,9 +576,10 @@
     if (g.first) { const ov = dayOverview(g); if (ov) wrap.appendChild(ov); }
     const live = g.shifts.filter((s) => s.sessionStatus !== '取消');
     if (g.shifts.length === 1 && g.dayGroups.length === 1) { wrap.appendChild(shiftNode(g.shifts[0])); return wrap; }
-    const canFold = g.dayGroups.length > 1;
+    const multi = g.dayGroups.length > 1;
+    const canFold = true; // v3.46：只有一個時段也可以收合（預設展開）
     const hasToday = g.shifts.some((s) => s.isToday);
-    const open = !canFold || (state.grpOpen[g.key] === undefined ? (hasToday ? g === g.dayGroups.filter((x) => x.shifts.some((s) => s.editable && s.sessionStatus !== '取消'))[0] || g.first : g.first) : state.grpOpen[g.key]);
+    const open = state.grpOpen[g.key] === undefined ? (!multi ? true : (hasToday ? g === g.dayGroups.filter((x) => x.shifts.some((s) => s.editable && s.sessionStatus !== '取消'))[0] || g.first : g.first) ) : state.grpOpen[g.key];
     let cur = g.shifts.find((s) => s.shiftId === state.grpSel[g.key]) || live[0] || g.shifts[0];
     const reg = g.shifts.filter((s) => s.count).reduce((t, s) => t + s.count.reg, 0);
     const owe = g.shifts.reduce((t, s) => t + oweOf(s), 0);
@@ -867,13 +922,14 @@
     }[state.tab]();
 
     app.innerHTML = `
+      <button type="button" class="backlink" id="btnBackShifts">‹ 排班</button>
       ${siblingCaps()}
       <div class="card head">
-        <div class="title">${esc(s.name)} <span class="tag ${(s.typeRule || s.type) === '不限' ? '' : 'blue'}">${esc(s.type)}</span></div>
         <div class="muted">${esc(s.date)}　${esc(s.start)}–${esc(s.end)}　${esc(s.venue)}${r.courts.length ? '　' + esc(r.courts.map((c) => c.name).join('、')) : ''}</div>
+        <div class="title">${esc(s.name)} <span class="tag ${(s.typeRule || s.type) === '不限' ? '' : 'blue'}">${esc(s.type)}</span></div>
         <div class="stats">
           <div><b>${sum.present}</b><span>在場</span></div>
-          <div><b>${sum.registered}</b><span>報名／學員名額 ${s.capacity || '—'}${s.hostSeat ? '（＋場主 1）' : ''}</span></div>
+          <div><b>${sum.registered}</b><span>報名／名額 ${s.capacity || '—'}${s.hostSeat ? '＋你' : ''}</span></div>
           <div><b>${sum.walkinPending + (s.started ? sum.waitlist : 0)}</b><span>待處理</span></div>
           <div><b>${money(sum.systemTotal)}</b><span>我收的款</span></div>
         </div>
@@ -894,6 +950,8 @@
       ${body}
     `;
 
+    const btnBackShifts = document.getElementById('btnBackShifts');
+    if (btnBackShifts) btnBackShifts.addEventListener('click', () => go('shifts'));
     const btnArrive = document.getElementById('btnArrive');
     // v2.1：開始前 30 分鐘起、在據點附近才能簽到 → 先取得定位再送出
     if (btnArrive) btnArrive.addEventListener('click', async () => {
@@ -1653,8 +1711,8 @@
       <h1>收班回報</h1>
       ${siblingCaps()}
       <div class="card head">
-        <div class="title">${esc(s.name)}</div>
         <div class="muted">${esc(s.date)}　${esc(s.start)}–${esc(s.end)}　${esc(s.venue)}</div>
+        <div class="title">${esc(s.name)}</div>
         ${notDone ? `<p class="warn-text">還有 ${notDone} 場沒有比分；沒打的場次可在「輪轉」刪除。</p>` : ''}
       </div>
       ${unpaidCard(r, can)}
@@ -1974,11 +2032,12 @@
     const hands = d.hands.map((h) => `<div class="row" style="margin:6px 0"><span>${esc(h.date.slice(5).replace('-', '/'))}　${money(h.amount)}<br><span class="muted">${esc(h.method)}${h.last5 ? '・末五碼 ' + esc(h.last5) : ''}${h.note ? '・' + esc(h.note) : ''}</span></span>` +
       `<span>${h.status === '已確認' ? '<span class="tag green">已確認</span>' : h.status === '有誤' ? '<span class="tag orange">有誤</span>' : '<span class="tag">待確認</span> <button class="btn sm ghost" type="button" data-ddel="' + esc(h.id) + '">刪除</button>'}</span></div>`).join('');
     box.innerHTML = chips + `
-      <div class="cashbox">
-        <div>${mlabel(d.ym)}應交 <b>${money(d.due)}</b> <span class="muted">（現金 ${money(d.cash)}・匹客城 ${money(d.pickle)}）</span></div>
-        <div>已交付 <b>${money(d.handed)}</b></div>
-        <div>還沒繳回 <b>${money(d.left)}</b>${d.left > 0 ? ' <span class="muted">→ 請在月底前繳回公司</span>' : ''}</div>
+      <div class="ov-grid three duesum">
+        <div><b>${money(d.due)}</b><span>${mlabel(d.ym)}應交</span></div>
+        <div><b>${money(d.handed)}</b><span>已交付</span></div>
+        <div class="${d.left > 0 ? 'warn' : ''}"><b>${money(d.left)}</b><span>還沒繳回</span></div>
       </div>
+      <p class="muted">現金 ${money(d.cash)}・匹客城 ${money(d.pickle)}${d.left > 0 ? '　→ 請在月底前繳回公司' : ''}</p>
       <div class="row" style="margin-top:12px"><h2 style="margin:0">每天的應交</h2>${allBtn}</div>${days}
       <h2 style="margin-top:12px">繳回紀錄</h2>${hands || '<p class="muted">還沒有繳回紀錄。</p>'}
       ${d.on ? (adding ? `
