@@ -38,7 +38,7 @@
 
   // v3.14：開啟計時 — 手機端各段花多久（從網頁開始載入算起，毫秒），開完頁後在背景回報一次（不擋畫面）
   //   伺服器回傳 perf＝1 才回報（指令碼屬性 PERF_LOG＝off 可關閉）；超過 2.5 秒的其他請求也回報來回時間
-  const APP_VER = '3.46';
+  const APP_VER = '3.47';
   const PERF = { t: {}, srv: {}, first: '', tok: 0, hop: 0 };
   function pmark(k) { try { if (!(k in PERF.t)) PERF.t[k] = Math.round(performance.now()); } catch (e) { /* 計時失敗不影響功能 */ } }
   function perfSend(item, x) {
@@ -368,7 +368,7 @@
     if (!b) return;
     // v3.11：從排班頁點進未來場次的名單後，再按「現場／回報」分頁要回到今天的場次
     const cur = state.shiftId && [].concat(state.shifts || [], ...Object.values(state.monthShifts)).find((x) => x.shiftId === state.shiftId);
-    if (cur && !cur.editable && (cur.date > todayStr() || cur.cover)) state.shiftId = ''; // v3.21：代班場次也是
+    if (cur && !cur.editable) state.shiftId = ''; // v3.21：代班場次也是；v3.47：已結束的場次也是
     go(b.dataset.page);
   });
 
@@ -506,7 +506,18 @@
   function slotKey(s) { return [s.date, s.venueId, s.start, s.end].join('|'); }
   function allShifts() { return [].concat(state.shifts || [], ...Object.values(state.monthShifts)); }
   /** 膠囊上的字：球面名稱（伺服器沒給時用球敘名稱「・」後面那段） */
-  function courtLabel(s) { return s.courtNames || String(s.sessionName || '').split('・').pop(); }
+  /** v3.47：球面名稱前面跟據點重複的字拿掉（「永平國小－B場、永平國小－C場」→「B場、C場」）；拿掉後變空白就用原本的 */
+  function shortCourts(names, venue) {
+    const v = String(venue || '').trim();
+    if (!v) return names;
+    return String(names || '').split('、').map((n) => {
+      const t = n.trim();
+      if (t.indexOf(v) !== 0) return t;
+      const rest = t.slice(v.length).replace(/^[\s\-－—–‧・·:：_／/|]+/, '');
+      return rest || t;
+    }).join('、');
+  }
+  function courtLabel(s) { return s.courtNames ? shortCourts(s.courtNames, s.venue) : String(s.sessionName || '').split('・').pop(); }
   function typeLabel(s) { return s.typeName || String(s.sessionName || '').split('・').pop(); }
   function shortType(s) { return typeLabel(s).replace(/球敘$/, '') || '球敘'; }
 
@@ -687,10 +698,11 @@
     const c = s.count;
     if (!c) return '';
     const pct = c.cap ? Math.min(100, Math.round(c.reg / c.cap * 100)) : 0;
+    const past = !s.editable && s.date < todayStr(); // v3.47：已結束、過了補填期限 → 只能看
     const future = !s.editable && (s.date > todayStr() || (s.cover && s.date === todayStr())); // v3.21：代班場次當天也能看名單
     const o = c.outside || {};
     const tags = (c.formed ? '<span class="tag green">已成團</span>' : '')
-      + (c.full ? '<span class="tag orange">已額滿</span>' : c.formed ? '' : `<span class="tag orange">報名中${c.form ? '・還沒成團' : ''}</span>`);
+      + (past ? '<span class="tag">已結束・只能看</span>' : c.full ? '<span class="tag orange">已額滿</span>' : c.formed ? '' : `<span class="tag orange">報名中${c.form ? '・還沒成團' : ''}</span>`);
     return `<div class="hc">
         <div class="hc-tags">${tags}</div>
         <div class="hc-row"><span>系統報名</span><b>${c.reg}${c.cap ? ' ／ ' + c.cap : ''} 人</b></div>
@@ -706,7 +718,7 @@
         ${c.cash ? `<div class="hc-cash">💵 現場付現金 <b>${c.cash}</b> 人・預計收 <b>${money(c.cashDue)}</b></div>` : ''}
         ${c.hostSeat ? '<div class="muted">系統名額已扣掉' + (s.cover ? '代班場主' : '你') + '的 1 個位子</div>' : ''}
         ${c.form ? `<div class="hc-form ${c.form.short ? 'short' : ''}">成團檢查 ${esc(c.form.at)}：${c.form.need} 位球友成團${c.form.withHost ? '（加' + (s.cover ? '場主' : '你') + '共 ' + c.form.withHost + ' 人）' : ''}${c.lowCap ? '（名額已調低，門檻跟著調整）' : ''}・${c.form.short ? '目前還差 ' + c.form.short + ' 人' : '人數已夠'}${c.outside && c.outside.heads ? '（含名單外 ' + c.outside.heads + ' 人）' : ''}${c.form.keepAll && c.expect < c.form.keepAll ? '（' + c.form.keepAll + ' 位球友才會保留全部面數，不夠會併面）' : ''}</div>` : ''}
-        <div class="hc-btns">${future ? `<button class="btn" data-go="checkin" data-shift="${esc(s.shiftId)}">看報名名單</button>` : ''}${o.on ? '<button class="btn ghost" data-outside="1">＋名單外報名</button>' : ''}</div>
+        <div class="hc-btns">${future || past ? `<button class="btn${past ? ' ghost' : ''}" data-go="checkin" data-shift="${esc(s.shiftId)}">${past ? '看當時的名單' : '看報名名單'}</button>` : ''}${o.on && !past ? '<button class="btn ghost" data-outside="1">＋名單外報名</button>' : ''}</div>
       </div>`;
   }
 
