@@ -91,20 +91,20 @@
   }
 
   /** 呼叫 GAS；text/plain 可避免瀏覽器先送 OPTIONS 預檢（GAS 不支援） */
-  async function call(gasUrl, action, data) {
+  async function call(gasUrl, action, data, sid) { // v3.53：sid＝請求編號（寫入動作才帶）
     const usedEarly = !liffOk && !!early; // v3.14
     try {
-      return await callOnce(gasUrl, action, data);
+      return await callOnce(gasUrl, action, data, sid);
     } catch (e) {
       // 先用的舊憑證被拒（過期、換帳號）→ 等 LINE 給新的再送一次
       if (!usedEarly || !e || !/^AUTH_/.test(e.code || '')) throw e;
       dropTok();
       await initP;
-      return callOnce(gasUrl, action, data);
+      return callOnce(gasUrl, action, data, sid);
     }
   }
 
-  async function callOnce(gasUrl, action, data) {
+  async function callOnce(gasUrl, action, data, sid) {
     if (!liffOk && !early) await initP; // v3.14：沒有可用的舊憑證就等 LINE 登入
     const idToken = token();
     let res;
@@ -115,7 +115,7 @@
       res = await fetch(gasUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify({ action: action, idToken: idToken, data: data || {} }),
+        body: JSON.stringify(sid ? { action: action, idToken: idToken, data: data || {}, sid: sid } : { action: action, idToken: idToken, data: data || {} }),
         signal: ctrl ? ctrl.signal : undefined,
       });
     } catch (e) {

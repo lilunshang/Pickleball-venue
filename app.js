@@ -38,7 +38,7 @@
 
   // v3.14：開啟計時 — 手機端各段花多久（從網頁開始載入算起，毫秒），開完頁後在背景回報一次（不擋畫面）
   //   伺服器回傳 perf＝1 才回報（指令碼屬性 PERF_LOG＝off 可關閉）；超過 2.5 秒的其他請求也回報來回時間
-  const APP_VER = '3.47';
+  const APP_VER = '3.53';
   const PERF = { t: {}, srv: {}, first: '', tok: 0, hop: 0 };
   function pmark(k) { try { if (!(k in PERF.t)) PERF.t[k] = Math.round(performance.now()); } catch (e) { /* 計時失敗不影響功能 */ } }
   function perfSend(item, x) {
@@ -55,9 +55,35 @@
     } catch (e) { /* 回報失敗不影響功能 */ }
   }
   const PERF_ACT_MS = 2500;
+  // v3.53（12/28 Imperfect：冪等性）：寫入動作每次送出帶一個請求編號。逾時或斷線時不知道伺服器做完沒有 →
+  //   記住編號，再按一次「一模一樣的送出」（或比分佇列重送）帶同一個編號，伺服器認得、不會記兩次（10 分鐘內；有明確回應就忘掉）
+  const READ_ACTIONS = ['init', 'poll', 'quick', 'me', 'myShifts', 'roster', 'bankGet', 'availGet', 'dueGet'];
+  const SID = { m: {}, KEEP: 600000, UNSURE: ['TIMEOUT', 'NETWORK', 'BAD_RESPONSE'] };
+  const sidNew = () => (window.crypto && crypto.randomUUID ? crypto.randomUUID() : 'r' + Date.now().toString(36) + Math.random().toString(36).slice(2, 12) + Math.random().toString(36).slice(2, 12)).replace(/-/g, '');
   const api = async (action, data) => {
     const t0 = performance.now();
-    const r = await LiffKit.call(CFG.GAS_URL, action, data);
+    const write = READ_ACTIONS.indexOf(action) < 0;
+    let k = '';
+    let sid = '';
+    if (write) {
+      k = action + '|' + JSON.stringify(data || {});
+      const kept = SID.m[k];
+      sid = kept && Date.now() - kept.at < SID.KEEP ? kept.sid : sidNew();
+    }
+    let r;
+    try {
+      r = await LiffKit.call(CFG.GAS_URL, action, data, sid);
+    } catch (e) {
+      if (write) {
+        if (SID.UNSURE.indexOf(e.code) >= 0) {
+          SID.m[k] = { sid: sid, at: Date.now() };
+          e.message = '連線不穩定，這次可能已經完成。請再按一次同樣的送出，系統不會重複記錄。';
+        } else if (e.code !== 'BUSY') delete SID.m[k]; // 忙碌中：上一次可能還在寫 → 編號留著
+        if (e.code === 'REPLAY') setTimeout(function () { location.reload(); }, 1500); // 做過了但結果太大沒留 → 重新載入看最新資料
+      }
+      throw e;
+    }
+    if (write) delete SID.m[k];
     const ms = Math.round(performance.now() - t0);
     if (action !== 'init' && ms >= PERF_ACT_MS) perfSend('act:' + action, { back: ms, srv: LiffKit.meta.ms });
     return r;
